@@ -1,6 +1,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <pcap.h>
+#include <string.h>
 #include "args.h"
 #include "dns.h"
 #include "port_scanner.h"
@@ -20,7 +21,7 @@ int main(int argc, char **argv){
         return 0;
     }
     
-    //to do
+    //lists all available interfaces
     if(args.list_interfaces){
         list_interfaces();
         return 0;
@@ -39,6 +40,7 @@ int main(int argc, char **argv){
         return 1;
     }
 
+    //Parses tcp ports, then loops through every interface and calls aproperiate function (IPv4 or IPv6) to scan provided tcp ports 
     if(args.tcp_ports){
         int *tcp_ports;
         int tcp_count;
@@ -50,12 +52,20 @@ int main(int argc, char **argv){
         }
 
         for(int i = 0; i < result_addresses.count; i++){
-            scan_tcp_ports(tcp_ports, tcp_count, result_addresses.addrs[i], source_ip, args.timeout, args.interface);
+            char *ip = result_addresses.addrs[i];
+
+            if (strchr(ip, ':') != NULL) {
+                scan_tcp_ports_ipv6(tcp_ports, tcp_count, ip, source_ip, args.timeout, args.interface);
+            } else {
+                scan_tcp_ports_ipv4(tcp_ports, tcp_count, ip, source_ip, args.timeout, args.interface);
+            }
         }
+
 
         free(tcp_ports);
     }
 
+    //Parses udp ports, then loops through every interface and calls aproperiate function (IPv4 or IPv6) to scan provided udp ports 
     if(args.udp_ports){
         int *udp_ports;
         int udp_count;
@@ -67,7 +77,13 @@ int main(int argc, char **argv){
         }
 
         for(int i = 0; i < result_addresses.count; i++){
-            scan_udp_ports(udp_ports, udp_count, result_addresses.addrs[i], source_ip, args.timeout);
+            char *ip = result_addresses.addrs[i];
+
+            if (strchr(ip, ':') != NULL) {
+                scan_udp_ports_ipv6(udp_ports, udp_count, result_addresses.addrs[i], args.timeout, args.interface);
+            } else {
+                scan_udp_ports_ipv4(udp_ports, udp_count, result_addresses.addrs[i], args.timeout, args.interface);
+            }
         }
 
         free(udp_ports);

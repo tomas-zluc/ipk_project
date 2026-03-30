@@ -7,8 +7,11 @@
 #include <sys/socket.h>
 #include <netinet/ip.h>
 #include <netinet/tcp.h>
+#include <netinet/udp.h>
+#include <netinet/ip_icmp.h>
 #include <pcap/pcap.h>
 
+//Helper function, which calculates ip header checksum
 unsigned short ip_checksum(unsigned short *buf, int len) {
     unsigned long sum = 0;
 
@@ -26,6 +29,7 @@ unsigned short ip_checksum(unsigned short *buf, int len) {
     return (unsigned short)(~sum);
 }
 
+//Helper function, which calculates tcp header checksum
 unsigned short tcp_checksum(struct iphdr *ip_header, struct tcphdr *tcp_header) {
 
     struct pseudo_header psh;
@@ -54,15 +58,8 @@ unsigned short tcp_checksum(struct iphdr *ip_header, struct tcphdr *tcp_header) 
     return result;
 }
 
-int scan_tcp_ports(int *ports, int port_count, const char *host_ip, const char *interface_ip, int timeout, const char *interface_name){
-
-    //Only for now - gets rid of IPv6
-    int is_ipv6 = strchr(host_ip, ':') != NULL;
-    if(is_ipv6){
-        return 0;
-    }
-
-    //Create raw socket
+int scan_tcp_ports_ipv4(int *ports, int port_count, const char *host_ip, const char *interface_ip, int timeout, const char *interface_name){
+    //Create socket
     int raw_sock = socket(AF_INET, SOCK_RAW, IPPROTO_TCP);
     if(raw_sock < 0){
         perror("socket");
@@ -76,18 +73,19 @@ int scan_tcp_ports(int *ports, int port_count, const char *host_ip, const char *
         return 1;
     }
 
-    //Convert the IP from string to a binary form
+    //Set up target
     struct sockaddr_in target;
     memset(&target, 0, sizeof(target));
     target.sin_family = AF_INET;
 
+    //Convert the IP from string to a binary form
     if(inet_pton(AF_INET, host_ip, &target.sin_addr) != 1){
         fprintf(stderr, "ERROR: Invalid IPv4 address %s\n", host_ip);
         close(raw_sock);
         return 1;
     }
 
-    //Create packet
+    //Create packet and headers
     char packet[sizeof(struct iphdr) + sizeof(struct tcphdr)];
     memset(packet, 0, sizeof(packet));
 
@@ -123,16 +121,21 @@ int scan_tcp_ports(int *ports, int port_count, const char *host_ip, const char *
     tcp_header->urg_ptr = 0;
     tcp_header->check = 0; //Same with IP, has to be filled with 0 before calculating checksum
 
-    //open pcap
+    //Open pcap
     char errbuf[PCAP_ERRBUF_SIZE];
     pcap_t *handle = pcap_open_live(interface_name, BUFSIZ, 1, timeout, errbuf);
+    
     if (!handle) {
         fprintf(stderr, "ERROR: pcap_open_live failed: %s\n", errbuf);
+        close(raw_sock);
         return 1;
     }
 
+    //Makes pcap nonblocking
     if (pcap_setnonblock(handle, 1, errbuf) == -1) {
-        fprintf(stderr, "pcap_setnonblock failed: %s\n", errbuf);
+        fprintf(stderr, "ERROR: pcap_setnonblock failed: %s\n", errbuf);
+        pcap_close(handle);
+        close(raw_sock);
         return 1;
     }
 
@@ -149,69 +152,73 @@ int scan_tcp_ports(int *ports, int port_count, const char *host_ip, const char *
             link_offset = 4;
             break;
         default:
-            fprintf(stderr, "Unsupported datalink type: %d\n", link_type);
+            fprintf(stderr, "ERROR: Unsupported datalink type: %d\n", link_type);
+            close(raw_sock);
+            pcap_close(handle);
             return 1;
     }
 
-    //set pcap filters
+    //Compile and apply pcap filters
     struct bpf_program fp;
     char filter_exp[256];
     snprintf(filter_exp, sizeof(filter_exp), "tcp and src host %s", host_ip);
     
     if (pcap_compile(handle, &fp, filter_exp, 0, PCAP_NETMASK_UNKNOWN) == -1) {
         fprintf(stderr, "pcap_compile failed\n");
+        close(raw_sock);
+        pcap_close(handle);
         return 1;
     }
 
     if (pcap_setfilter(handle, &fp) == -1) {
         fprintf(stderr, "pcap_setfilter failed\n");
+        close(raw_sock);
+        pcap_close(handle);
         return 1;
     }
 
-    //Loops over every port
+    //Loop over every port
     for(int i = 0; i < port_count; i++) {
-
         int status = 0; // 0 = unknown, 1 = open, 2 = closed
 
         //In case a response packet is not received the firts time, SYN packet is sent a second time
         for (int attempt = 0; attempt < 2; attempt++) {
-
+            //Set destination port, recalculates tcp checksum and sends packet
             tcp_header->dest = htons(ports[i]);
             tcp_header->check = 0;
             tcp_header->check = tcp_checksum(ip_header, tcp_header);
-
-            if (sendto(raw_sock, packet, sizeof(packet), 0,
-                    (struct sockaddr *)&target, sizeof(target)) < 0) {
+            if (sendto(raw_sock, packet, sizeof(packet), 0, (struct sockaddr *)&target, sizeof(target)) < 0) {
                 continue;
             }
 
             int elapsed = 0;
-            int wait_step = 10; // ms
+            int wait_step = 10;
 
             while (elapsed < timeout) {
 
+                //Try to capture a response packet
                 struct pcap_pkthdr *header;
                 const u_char *response;
-
                 int res = pcap_next_ex(handle, &header, &response);
-
+                
+                //If packet is captured, parse IP and TCP headers from captured packet and extract source and destination ports
                 if (res == 1) {
-                    struct iphdr *ip_resp =
-                        (struct iphdr *)(response + link_offset);
 
-                    struct tcphdr *tcp_resp =
-                        (struct tcphdr *)(response + link_offset + ip_resp->ihl * 4);
+                    struct iphdr *ip_resp = (struct iphdr *)(response + link_offset);
+                    struct tcphdr *tcp_resp = (struct tcphdr *)(response + link_offset + ip_resp->ihl * 4);
 
                     int src_port = ntohs(tcp_resp->source);
                     int dst_port = ntohs(tcp_resp->dest);
 
+                    //Ignore if captured packet is not related
                     if (src_port != ports[i] || dst_port != SRC_PORT) {
                         continue;
                     }
 
+                    //Check for syn-ack - port open or rst - port closed and exits loop
                     if (tcp_resp->syn && tcp_resp->ack) {
-                            status = 1;
-                            elapsed += timeout;
+                        status = 1;
+                        elapsed += timeout;
                         break;
                     } else if (tcp_resp->rst) {
                         status = 2;
@@ -219,37 +226,195 @@ int scan_tcp_ports(int *ports, int port_count, const char *host_ip, const char *
                         break;
                     }
                 }
-
+                
+                //If status is determined, stops loop
                 if(status != 0){
                     break;
                 }
 
+                //Waits a few ms before checking again
                 usleep(wait_step * 1000);
                 elapsed += wait_step;
             }
 
+            //If response packet was already captured, SYN packet does not need to be sent twice
             if (status != 0) {
                 break;
             }
         }
 
+        //Prints correct message based on status
         if (status == 1) {
-            printf("%s %d tcp OPEN\n", host_ip, ports[i]);
+            printf("%s %d tcp open\n", host_ip, ports[i]);
         } else if (status == 2) {
-            printf("%s %d tcp CLOSED\n", host_ip, ports[i]);
+            printf("%s %d tcp closed\n", host_ip, ports[i]);
         } else {
-            printf("%s %d tcp FILTERED\n", host_ip, ports[i]);
+            printf("%s %d tcp filtered\n", host_ip, ports[i]);
         }
     }
 
+    //Closes pcap and socket before returning
     pcap_close(handle);
     close(raw_sock);
     return 0;
 }
 
-int scan_udp_ports(int *ports, int port_count, const char *host_ip, const char *interface_ip, int timeout){
-    for(int i = 0; i < port_count; i++){
-        printf("Scanning port %d for UDP socket from interface %s on host %s with %dms timeout\n", ports[i], interface_ip, host_ip, timeout);
+int scan_udp_ports_ipv4(int *ports, int port_count, const char *host_ip, int timeout, const char *interface_name){
+    //Create socket
+    int sock = socket(AF_INET, SOCK_DGRAM, 0);
+    if(sock < 0){
+        fprintf(stderr, "ERROR: problem with socket.\n");
+        return 1;
     }
+
+    //Set up target
+    struct sockaddr_in target;
+    memset(&target, 0, sizeof(target));
+    target.sin_family = AF_INET;
+
+    //Convert the IP from string to a binary form
+    if(inet_pton(AF_INET, host_ip, &target.sin_addr) != 1){
+        fprintf(stderr, "Invalid IPv4 address.\n");
+        close(sock);
+        return 1;
+    }
+
+    //Open pcap
+    char errbuf[PCAP_ERRBUF_SIZE];
+    pcap_t *handle = pcap_open_live(interface_name, BUFSIZ, 1, timeout, errbuf);
+
+    if(!handle){
+        fprintf(stderr, "ERROR: pcap_opn_live failed");
+        close(sock);
+        return 1;
+    }
+
+    //Makes pcap nonblocking
+    if (pcap_setnonblock(handle, 1, errbuf) == -1) {
+        fprintf(stderr, "pcap_setnonblock failed: %s\n", errbuf);
+        pcap_close(handle);
+        close(sock);
+        return 1;
+    }
+
+    //Find link offset
+    int link_type = pcap_datalink(handle);
+    int link_offset;
+
+    switch (link_type) {
+        case DLT_EN10MB:
+            link_offset = 14;
+            break;
+        case DLT_NULL:
+        case DLT_LOOP:
+            link_offset = 4;
+            break;
+        default:
+           pcap_close(handle);
+            close(sock);
+            return 1;
+    }
+    
+    //Compile and apply pcap filters
+    struct bpf_program fp;
+    char filter_exp[256];
+    snprintf(filter_exp, sizeof(filter_exp), "icmp and src host %s and icmp[0] == 3", host_ip);
+
+    if (pcap_compile(handle, &fp, filter_exp, 0, PCAP_NETMASK_UNKNOWN) == -1) {
+        fprintf(stderr, "pcap_compile failed\n");
+        close(sock);
+        pcap_close(handle);
+        return 1;
+    }
+
+    if (pcap_setfilter(handle, &fp) == -1) {
+        fprintf(stderr, "pcap_setfilter failed\n");
+        close(sock);
+        pcap_close(handle);
+        return 1;
+    }
+
+    //Loop over every port
+    for(int i = 0; i < port_count; i++){
+        int status = 0; //0 = open, 1 = closed
+
+        //Drain any previously captured packets from pcap buffer
+        struct pcap_pkthdr *hdr;
+        const u_char *data;
+        while (pcap_next_ex(handle, &hdr, &data) == 1);
+
+        //Set destination port and send 
+        target.sin_port = htons(ports[i]);
+        if (sendto(sock, "", 0, 0, (struct sockaddr *)&target, sizeof(target)) < 0) {
+            continue;
+        }
+
+        int elapsed = 0;
+        int wait_step = 10;
+
+        while(elapsed < timeout){
+
+            //Try to capture a response packet
+            struct pcap_pkthdr *header;
+            const u_char *response;
+            int res = pcap_next_ex(handle, &header, &response);
+
+            //If packet is captured, parse outer IP and check if this is an ICMP packet
+            if (res == 1) {
+                struct iphdr *ip = (struct iphdr *)(response + link_offset);
+                if (ip->protocol == IPPROTO_ICMP) {
+
+                    //Get ICMP header and check for "Destination unreachable - Port unreachable"
+                    struct icmphdr *icmp = (struct icmphdr *)(response + link_offset + ip->ihl * 4);
+                    if (icmp->type == 3 && icmp->code == 3) {
+
+                        //Check, if this packet is the correct one
+                        unsigned char *icmp_payload = (unsigned char *)icmp + sizeof(struct icmphdr);
+                        struct iphdr *orig_ip = (struct iphdr *)icmp_payload;
+                        struct udphdr *orig_udp = (struct udphdr *)(icmp_payload + orig_ip->ihl * 4);
+                        int original_port = ntohs(orig_udp->dest);
+
+                        if (original_port != ports[i]) {
+                            continue;
+                        }
+
+                        if (orig_ip->daddr != target.sin_addr.s_addr) {
+                            continue;
+                        }
+
+                        //Correct packet - port is closed
+                        status = 1;
+                        break;
+                    }
+                }
+            }
+
+            //Waits a few ms before checking again
+            usleep(wait_step * 1000);
+            elapsed += wait_step;
+        }
+
+        //Prints correct message based on status
+        if (status == 1) {
+            printf("%s %d udp closed\n", host_ip, ports[i]);
+        } else {
+            printf("%s %d udp open\n", host_ip, ports[i]);
+        }
+    }
+
+    //Closes pcap and socket before returning
+    pcap_close(handle);
+    close(sock);
+    return 0;
+}
+
+
+int scan_tcp_ports_ipv6(int *ports, int port_count, const char *host_ip, const char *interface_ip, int timeout, const char *interface_name){
+    printf("%d %d %s %s %d %s, scanning IPv6 address \n", ports[0], port_count, host_ip, interface_ip, timeout, interface_name);
+    return 0;
+}
+
+int scan_udp_ports_ipv6(int *ports, int port_count, const char *host_ip, int timeout, const char *interface_name){
+    printf("%d %d %s %d %s, scanning IPv6 address \n", ports[0], port_count, host_ip, timeout, interface_name);
     return 0;
 }

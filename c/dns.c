@@ -38,6 +38,8 @@ int resolve_host(const char *host, dns_results *results){
 
     }
 
+    freeaddrinfo(addr_info_res);
+
     return 0;
 }
 
