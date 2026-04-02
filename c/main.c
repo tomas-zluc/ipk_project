@@ -34,8 +34,9 @@ int main(int argc, char **argv){
     }
 
     //Interface IP resolution
-    char source_ip[INET_ADDRSTRLEN];
-    if(resolve_interface(args.interface, source_ip) != 0){
+    struct interface_addrs addrs;
+
+    if (resolve_interface(args.interface, &addrs) != 0) {
         fprintf(stderr, "Error: Could not get IP of interface %s\n", args.interface);
         return 1;
     }
@@ -53,11 +54,10 @@ int main(int argc, char **argv){
 
         for(int i = 0; i < result_addresses.count; i++){
             char *ip = result_addresses.addrs[i];
-
             if (strchr(ip, ':') != NULL) {
-                scan_tcp_ports_ipv6(tcp_ports, tcp_count, ip, source_ip, args.timeout, args.interface);
+                scan_tcp_ports_ipv6(tcp_ports, tcp_count, ip, addrs.ipv6, args.timeout, args.interface);
             } else {
-                scan_tcp_ports_ipv4(tcp_ports, tcp_count, ip, source_ip, args.timeout, args.interface);
+                scan_tcp_ports_ipv4(tcp_ports, tcp_count, ip, addrs.ipv4, args.timeout, args.interface);
             }
         }
 

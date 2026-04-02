@@ -52,8 +52,11 @@ int addr_exists(dns_results *results, const char *addr) {
     return 0;
 }
 
-int resolve_interface(const char *if_name, char *ip_buffer){
+int resolve_interface(const char *if_name, struct interface_addrs *result) {
     struct ifaddrs *ifaddr, *ifa;
+
+    // Initialize result
+    memset(result, 0, sizeof(*result));
 
     if (getifaddrs(&ifaddr) == -1) {
         return -1;
@@ -61,23 +64,52 @@ int resolve_interface(const char *if_name, char *ip_buffer){
 
     for (ifa = ifaddr; ifa != NULL; ifa = ifa->ifa_next) {
 
-        if (!ifa->ifa_addr){
+        if (!ifa->ifa_addr)
             continue;
-        }
 
-        if (strcmp(ifa->ifa_name, if_name) != 0){
+        if (strcmp(ifa->ifa_name, if_name) != 0)
             continue;
-        }
 
+        // IPv4
         if (ifa->ifa_addr->sa_family == AF_INET) {
             struct sockaddr_in *sa = (struct sockaddr_in *)ifa->ifa_addr;
-            inet_ntop(AF_INET, &sa->sin_addr, ip_buffer, INET_ADDRSTRLEN);
-            freeifaddrs(ifaddr);
-            return 0;
+
+            if (!result->has_ipv4) {
+                inet_ntop(AF_INET, &sa->sin_addr,
+                          result->ipv4, INET_ADDRSTRLEN);
+                result->has_ipv4 = 1;
+            }
+        }
+
+        // IPv6
+        if (ifa->ifa_addr->sa_family == AF_INET6) {
+            struct sockaddr_in6 *sa6 = (struct sockaddr_in6 *)ifa->ifa_addr;
+
+            // Optional: skip link-local if you want global only
+            if (ifa->ifa_addr->sa_family == AF_INET6) {
+                struct sockaddr_in6 *sa6 = (struct sockaddr_in6 *)ifa->ifa_addr;
+
+                if (!result->has_ipv6) {
+                    inet_ntop(AF_INET6, &sa6->sin6_addr,
+                            result->ipv6, INET6_ADDRSTRLEN);
+                    result->has_ipv6 = 1;
+                }
+            }
+
+            if (!result->has_ipv6) {
+                inet_ntop(AF_INET6, &sa6->sin6_addr,
+                          result->ipv6, INET6_ADDRSTRLEN);
+                result->has_ipv6 = 1;
+            }
         }
     }
 
     freeifaddrs(ifaddr);
+
+    // Return success if at least one address found
+    if (result->has_ipv4 || result->has_ipv6)
+        return 0;
+
     return -1;
 }
 

@@ -5,10 +5,13 @@
 #include <unistd.h>
 #include <arpa/inet.h>
 #include <sys/socket.h>
+#include <net/if.h>
 #include <netinet/ip.h>
 #include <netinet/tcp.h>
 #include <netinet/udp.h>
 #include <netinet/ip_icmp.h>
+#include <netinet/ip6.h>
+#include <netinet/icmp6.h>
 #include <pcap/pcap.h>
 
 //Helper function, which calculates ip header checksum
@@ -30,8 +33,7 @@ unsigned short ip_checksum(unsigned short *buf, int len) {
 }
 
 //Helper function, which calculates tcp header checksum
-unsigned short tcp_checksum(struct iphdr *ip_header, struct tcphdr *tcp_header) {
-
+unsigned short tcp_ipv4_checksum(struct iphdr *ip_header, struct tcphdr *tcp_header) {
     struct pseudo_header psh;
 
     psh.src_addr = ip_header->saddr;
@@ -44,13 +46,11 @@ unsigned short tcp_checksum(struct iphdr *ip_header, struct tcphdr *tcp_header) 
 
     char *pseudogram = malloc(psize);
     if (!pseudogram) {
-        return 0;
+        return 0;   
     }
 
     memcpy(pseudogram, &psh, sizeof(struct pseudo_header));
-    memcpy(pseudogram + sizeof(struct pseudo_header),
-           tcp_header,
-           sizeof(struct tcphdr));
+    memcpy(pseudogram + sizeof(struct pseudo_header), tcp_header, sizeof(struct tcphdr));
 
     unsigned short result = ip_checksum((unsigned short*)pseudogram, psize);
 
@@ -58,18 +58,49 @@ unsigned short tcp_checksum(struct iphdr *ip_header, struct tcphdr *tcp_header) 
     return result;
 }
 
+unsigned short tcp6_checksum(struct in6_addr *src, struct in6_addr *dst, struct tcphdr *tcp, int tcp_len){
+    struct {
+        struct in6_addr src;
+        struct in6_addr dst;
+        uint32_t length;
+        uint8_t zero[3];
+        uint8_t next_header;
+    } pseudo;
+
+    memset(&pseudo, 0, sizeof(pseudo));
+    pseudo.src = *src;
+    pseudo.dst = *dst;
+    pseudo.length = htonl(tcp_len);
+    pseudo.next_header = IPPROTO_TCP;
+
+    int total_len = sizeof(pseudo) + tcp_len;
+
+    char *buf = malloc(total_len);
+    if (!buf)
+        return 0;
+
+    memcpy(buf, &pseudo, sizeof(pseudo));
+    memcpy(buf + sizeof(pseudo), tcp, tcp_len);
+
+    unsigned short result = ip_checksum((unsigned short *)buf, total_len);
+
+    free(buf);
+    return result;
+}
+
 int scan_tcp_ports_ipv4(int *ports, int port_count, const char *host_ip, const char *interface_ip, int timeout, const char *interface_name){
     //Create socket
-    int raw_sock = socket(AF_INET, SOCK_RAW, IPPROTO_TCP);
-    if(raw_sock < 0){
-        perror("socket");
+    int sock = socket(AF_INET, SOCK_RAW, IPPROTO_TCP);
+    if(sock < 0){
+        fprintf(stderr, "ERROR: Problem with opening socket.\n");
         return 1;
     }
 
     //Set options for the socket
     int one = 1;
-    if(setsockopt(raw_sock, IPPROTO_IP, IP_HDRINCL, &one, sizeof(one)) < 0){
+    if(setsockopt(sock, IPPROTO_IP, IP_HDRINCL, &one, sizeof(one)) < 0){
         fprintf(stderr, "ERROR: Problem with setting socket options.\n");
+        close(sock);
         return 1;
     }
 
@@ -81,7 +112,7 @@ int scan_tcp_ports_ipv4(int *ports, int port_count, const char *host_ip, const c
     //Convert the IP from string to a binary form
     if(inet_pton(AF_INET, host_ip, &target.sin_addr) != 1){
         fprintf(stderr, "ERROR: Invalid IPv4 address %s\n", host_ip);
-        close(raw_sock);
+        close(sock);
         return 1;
     }
 
@@ -127,7 +158,7 @@ int scan_tcp_ports_ipv4(int *ports, int port_count, const char *host_ip, const c
     
     if (!handle) {
         fprintf(stderr, "ERROR: pcap_open_live failed: %s\n", errbuf);
-        close(raw_sock);
+        close(sock);
         return 1;
     }
 
@@ -135,7 +166,7 @@ int scan_tcp_ports_ipv4(int *ports, int port_count, const char *host_ip, const c
     if (pcap_setnonblock(handle, 1, errbuf) == -1) {
         fprintf(stderr, "ERROR: pcap_setnonblock failed: %s\n", errbuf);
         pcap_close(handle);
-        close(raw_sock);
+        close(sock);
         return 1;
     }
 
@@ -153,7 +184,7 @@ int scan_tcp_ports_ipv4(int *ports, int port_count, const char *host_ip, const c
             break;
         default:
             fprintf(stderr, "ERROR: Unsupported datalink type: %d\n", link_type);
-            close(raw_sock);
+            close(sock);
             pcap_close(handle);
             return 1;
     }
@@ -163,16 +194,9 @@ int scan_tcp_ports_ipv4(int *ports, int port_count, const char *host_ip, const c
     char filter_exp[256];
     snprintf(filter_exp, sizeof(filter_exp), "tcp and src host %s", host_ip);
     
-    if (pcap_compile(handle, &fp, filter_exp, 0, PCAP_NETMASK_UNKNOWN) == -1) {
+    if (pcap_compile(handle, &fp, filter_exp, 0, PCAP_NETMASK_UNKNOWN) == -1 || pcap_setfilter(handle, &fp) == -1) {
         fprintf(stderr, "pcap_compile failed\n");
-        close(raw_sock);
-        pcap_close(handle);
-        return 1;
-    }
-
-    if (pcap_setfilter(handle, &fp) == -1) {
-        fprintf(stderr, "pcap_setfilter failed\n");
-        close(raw_sock);
+        close(sock);
         pcap_close(handle);
         return 1;
     }
@@ -186,8 +210,8 @@ int scan_tcp_ports_ipv4(int *ports, int port_count, const char *host_ip, const c
             //Set destination port, recalculates tcp checksum and sends packet
             tcp_header->dest = htons(ports[i]);
             tcp_header->check = 0;
-            tcp_header->check = tcp_checksum(ip_header, tcp_header);
-            if (sendto(raw_sock, packet, sizeof(packet), 0, (struct sockaddr *)&target, sizeof(target)) < 0) {
+            tcp_header->check = tcp_ipv4_checksum(ip_header, tcp_header);
+            if (sendto(sock, packet, sizeof(packet), 0, (struct sockaddr *)&target, sizeof(target)) < 0) {
                 continue;
             }
 
@@ -255,7 +279,7 @@ int scan_tcp_ports_ipv4(int *ports, int port_count, const char *host_ip, const c
 
     //Closes pcap and socket before returning
     pcap_close(handle);
-    close(raw_sock);
+    close(sock);
     return 0;
 }
 
@@ -320,15 +344,8 @@ int scan_udp_ports_ipv4(int *ports, int port_count, const char *host_ip, int tim
     char filter_exp[256];
     snprintf(filter_exp, sizeof(filter_exp), "icmp and src host %s and icmp[0] == 3", host_ip);
 
-    if (pcap_compile(handle, &fp, filter_exp, 0, PCAP_NETMASK_UNKNOWN) == -1) {
+    if (pcap_compile(handle, &fp, filter_exp, 0, PCAP_NETMASK_UNKNOWN) == -1 || pcap_setfilter(handle, &fp) == -1) {
         fprintf(stderr, "pcap_compile failed\n");
-        close(sock);
-        pcap_close(handle);
-        return 1;
-    }
-
-    if (pcap_setfilter(handle, &fp) == -1) {
-        fprintf(stderr, "pcap_setfilter failed\n");
         close(sock);
         pcap_close(handle);
         return 1;
@@ -410,7 +427,179 @@ int scan_udp_ports_ipv4(int *ports, int port_count, const char *host_ip, int tim
 
 
 int scan_tcp_ports_ipv6(int *ports, int port_count, const char *host_ip, const char *interface_ip, int timeout, const char *interface_name){
-    printf("%d %d %s %s %d %s, scanning IPv6 address \n", ports[0], port_count, host_ip, interface_ip, timeout, interface_name);
+    printf("IPv6 address - %s\n", interface_ip);
+    //Create socket
+    int sock = socket(AF_INET6, SOCK_RAW, IPPROTO_TCP);
+    if(sock < 0){
+        fprintf(stderr, "ERROR: Problem with opening socket. \n");
+        return 1;
+    }
+
+    //Set options for the socket
+    if(setsockopt(sock, SOL_SOCKET, SO_BINDTODEVICE, interface_name, strlen(interface_name)) < 0){
+        fprintf(stderr, "ERROR: Problem with binding device. \n");
+        close(sock);
+        return 1;
+    }
+
+    //Set up target
+    struct sockaddr_in6 target;
+    memset(&target, 0, sizeof(target));
+    target.sin6_family = AF_INET6;
+
+    //Convert the host and interface IP from string to a binary form
+    if(inet_pton(AF_INET6, host_ip, &target.sin6_addr) != 1){
+        fprintf(stderr, "ERROR: Invalid IPv6 address %s\n", host_ip);
+        close(sock);
+        return 1;
+    }
+
+    struct in6_addr src_addr;
+    if (inet_pton(AF_INET6, interface_ip, &src_addr) != 1) {
+        fprintf(stderr, "ERROR: Invalid interface IPv6 address\n");
+        close(sock);
+        return 1;
+    }
+
+    // Handle link-local scope
+    if (strncmp(host_ip, "fe80", 4) == 0) {
+        target.sin6_scope_id = if_nametoindex(interface_name);
+    }
+
+    //Set TCP headers
+    struct tcphdr tcp_header;
+    memset(&tcp_header, 0, sizeof(tcp_header));
+
+    tcp_header.source = htons(SRC_PORT);
+    tcp_header.seq = htonl(0);
+    tcp_header.doff = 5;
+    tcp_header.syn = 1;
+    tcp_header.window = htons(65535);
+
+        //Open pcap
+    char errbuf[PCAP_ERRBUF_SIZE];
+    pcap_t *handle = pcap_open_live(interface_name, BUFSIZ, 1, timeout, errbuf);
+    
+    if (!handle) {
+        fprintf(stderr, "ERROR: pcap_open_live failed: %s\n", errbuf);
+        close(sock);
+        return 1;
+    }
+
+    //Makes pcap nonblocking
+    if (pcap_setnonblock(handle, 1, errbuf) == -1) {
+        fprintf(stderr, "ERROR: pcap_setnonblock failed: %s\n", errbuf);
+        pcap_close(handle);
+        close(sock);
+        return 1;
+    }
+
+    //Find link offset
+    int link_type = pcap_datalink(handle);
+    int link_offset;
+
+    switch (link_type) {
+        case DLT_EN10MB:
+            link_offset = 14;
+            break;
+        case DLT_NULL:
+        case DLT_LOOP:
+            link_offset = 4;
+            break;
+        default:
+            fprintf(stderr, "ERROR: Unsupported datalink type: %d\n", link_type);
+            close(sock);
+            pcap_close(handle);
+            return 1;
+    }
+
+    //Compile and apply pcap filters
+    struct bpf_program fp;
+    char filter_exp[256];
+    snprintf(filter_exp, sizeof(filter_exp), "tcp and ip6 and src host %s", host_ip);
+
+    if (pcap_compile(handle, &fp, filter_exp, 0, PCAP_NETMASK_UNKNOWN) == -1 || pcap_setfilter(handle, &fp) == -1) {
+        fprintf(stderr, "ERROR: pcap filter failed\n");
+        pcap_close(handle);
+        close(sock);
+        return 1;
+    }
+
+    for(int i = 0; i < port_count; i++){
+        int status = 0;  // 0 = unknown, 1 = open, 2 = closed
+
+        for(int attempts = 0; attempts < 2; attempts ++){
+            tcp_header.dest = htons(ports[i]);
+            tcp_header.check = 0;
+            tcp_header.check = tcp6_checksum(&src_addr, &target.sin6_addr, &tcp_header, sizeof(struct tcphdr));
+
+            if (sendto(sock, &tcp_header, sizeof(tcp_header), 0, (struct sockaddr *)&target, sizeof(target)) < 0) {
+                continue;
+            }
+
+            int elapsed = 0;
+            int wait_step = 10;
+
+            while(elapsed < timeout){
+
+                struct pcap_pkthdr *header;
+                const u_char *response;
+                int res = pcap_next_ex(handle, &header, &response);
+
+                if(res == 1){
+                    struct ip6_hdr *ip6 = (struct ip6_hdr *)(response + link_offset);
+                    
+                    if(ip6->ip6_nxt != IPPROTO_TCP){
+                        continue;
+                    }
+                    
+                    struct tcphdr *tcp_resp = (struct tcphdr *)(response + link_offset + sizeof(struct ip6_hdr));
+
+
+                    int src_port = ntohs(tcp_resp->source);
+                    int dst_port = ntohs(tcp_resp->dest);
+
+                    if(src_port != ports[i] || dst_port != SRC_PORT){
+                        continue;
+                    }
+
+                    if (tcp_resp->syn && tcp_resp->ack) {
+                        status = 1;
+                        break;
+                    }
+
+                    else if(tcp_resp->rst){
+                        status = 2;
+                        break;
+                    }
+
+                }
+
+            }
+
+            if(status != 0){
+                break;
+            }
+
+            usleep(wait_step * 1000);
+            elapsed += wait_step;
+
+        }
+
+        if (status != 0) {
+            break;
+        }
+
+    //Prints correct message based on status
+    if (status == 1) {
+        printf("%s %d tcp open\n", host_ip, ports[i]);
+    } else if (status == 2) {
+        printf("%s %d tcp closed\n", host_ip, ports[i]);
+    } else {
+        printf("%s %d tcp filtered\n", host_ip, ports[i]);
+    }
+    }
+
     return 0;
 }
 
