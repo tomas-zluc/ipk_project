@@ -584,11 +584,7 @@ int scan_tcp_ports_ipv6(int *ports, int port_count, const char *host_ip, const c
             elapsed += wait_step;
 
         }
-
-        if (status != 0) {
-            break;
-        }
-
+        
     //Prints correct message based on status
     if (status == 1) {
         printf("%s %d tcp open\n", host_ip, ports[i]);
