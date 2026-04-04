@@ -54,10 +54,10 @@ int main(int argc, char **argv){
 
         for(int i = 0; i < result_addresses.count; i++){
             char *ip = result_addresses.addrs[i];
-            if (strchr(ip, ':') == NULL) {
-                scan_tcp_ports_ipv4(tcp_ports, tcp_count, ip, addrs.ipv4, args.timeout, args.interface);
-            } else {
+            if (strchr(ip, ':') != NULL) {
                 scan_tcp_ports_ipv6(tcp_ports, tcp_count, ip, addrs.ipv6, args.timeout, args.interface);
+            } else {
+                scan_tcp_ports_ipv4(tcp_ports, tcp_count, ip, addrs.ipv4, args.timeout, args.interface);
             }
         }
 
@@ -79,10 +79,10 @@ int main(int argc, char **argv){
         for(int i = 0; i < result_addresses.count; i++){
             char *ip = result_addresses.addrs[i];
 
-            if (strchr(ip, ':') == NULL) {
-                scan_udp_ports_ipv4(udp_ports, udp_count, result_addresses.addrs[i], args.timeout, args.interface);
-            } else {
+            if (strchr(ip, ':') != NULL) {
                 scan_udp_ports_ipv6(udp_ports, udp_count, result_addresses.addrs[i], args.timeout, args.interface);
+            } else {
+                scan_udp_ports_ipv4(udp_ports, udp_count, result_addresses.addrs[i], args.timeout, args.interface);
             }
         }
 
