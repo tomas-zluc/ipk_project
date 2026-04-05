@@ -126,7 +126,7 @@ int parse_ports(const char *ports_string, int **ports, int *count){
 
         //Parsing port range
         if(sscanf(token, "%d-%d", &start, &end) == 2){
-            if(start>end || start <= 0 || end >= MAX_PORT){
+            if(start > end || start <= 0 || end > MAX_PORT){
                 free(result);
                 free(copy);
                 return 1;

@@ -8,6 +8,17 @@
 #include <arpa/inet.h>
 #include <net/if.h>
 
+//Helper function
+int addr_exists(dns_results *results, const char *addr) {
+    for (int i = 0; i < results->count; i++) {
+        if (strcmp(results->addrs[i], addr) == 0) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+//Returns IP addresses of provided host
 int resolve_host(const char *host, dns_results *results){
     struct addrinfo *addr_info_res;
     int res_status;
@@ -43,15 +54,7 @@ int resolve_host(const char *host, dns_results *results){
     return 0;
 }
 
-int addr_exists(dns_results *results, const char *addr) {
-    for (int i = 0; i < results->count; i++) {
-        if (strcmp(results->addrs[i], addr) == 0) {
-            return 1;
-        }
-    }
-    return 0;
-}
-
+//Returns IP addresses of provided interface
 int resolve_interface(const char *if_name, struct interface_addrs *result) {
     struct ifaddrs *ifaddr, *ifa;
 
@@ -64,19 +67,20 @@ int resolve_interface(const char *if_name, struct interface_addrs *result) {
 
     for (ifa = ifaddr; ifa != NULL; ifa = ifa->ifa_next) {
 
-        if (!ifa->ifa_addr)
+        if (!ifa->ifa_addr){
             continue;
+        }
 
-        if (strcmp(ifa->ifa_name, if_name) != 0)
+        if (strcmp(ifa->ifa_name, if_name) != 0){
             continue;
+        }
 
         // IPv4
         if (ifa->ifa_addr->sa_family == AF_INET) {
             struct sockaddr_in *sa = (struct sockaddr_in *)ifa->ifa_addr;
 
             if (!result->has_ipv4) {
-                inet_ntop(AF_INET, &sa->sin_addr,
-                          result->ipv4, INET_ADDRSTRLEN);
+                inet_ntop(AF_INET, &sa->sin_addr, result->ipv4, INET_ADDRSTRLEN);
                 result->has_ipv4 = 1;
             }
         }
@@ -85,20 +89,13 @@ int resolve_interface(const char *if_name, struct interface_addrs *result) {
         if (ifa->ifa_addr->sa_family == AF_INET6) {
             struct sockaddr_in6 *sa6 = (struct sockaddr_in6 *)ifa->ifa_addr;
 
-            // Optional: skip link-local if you want global only
-            if (ifa->ifa_addr->sa_family == AF_INET6) {
-                struct sockaddr_in6 *sa6 = (struct sockaddr_in6 *)ifa->ifa_addr;
-
-                if (!result->has_ipv6) {
-                    inet_ntop(AF_INET6, &sa6->sin6_addr,
-                            result->ipv6, INET6_ADDRSTRLEN);
-                    result->has_ipv6 = 1;
-                }
+            if (!result->has_ipv6) {
+                inet_ntop(AF_INET6, &sa6->sin6_addr, result->ipv6, INET6_ADDRSTRLEN);
+                result->has_ipv6 = 1;
             }
 
             if (!result->has_ipv6) {
-                inet_ntop(AF_INET6, &sa6->sin6_addr,
-                          result->ipv6, INET6_ADDRSTRLEN);
+                inet_ntop(AF_INET6, &sa6->sin6_addr, result->ipv6, INET6_ADDRSTRLEN);
                 result->has_ipv6 = 1;
             }
         }
@@ -113,6 +110,7 @@ int resolve_interface(const char *if_name, struct interface_addrs *result) {
     return -1;
 }
 
+//If no argument was provided for -i, lists available interfaces
 int list_interfaces() {
     struct ifaddrs *ifaddr, *ifa;
 

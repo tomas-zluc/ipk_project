@@ -32,7 +32,7 @@ unsigned short ip_checksum(unsigned short *buf, int len) {
     return (unsigned short)(~sum);
 }
 
-//Helper function, which calculates tcp header checksum
+//Helper function, which calculates tcp header checksum for IPv4
 unsigned short tcp_ipv4_checksum(struct iphdr *ip_header, struct tcphdr *tcp_header) {
     struct pseudo_header psh;
 
@@ -58,7 +58,8 @@ unsigned short tcp_ipv4_checksum(struct iphdr *ip_header, struct tcphdr *tcp_hea
     return result;
 }
 
-unsigned short tcp6_checksum(struct in6_addr *src, struct in6_addr *dst, struct tcphdr *tcp, int tcp_len){
+//Helper function, which calculatec tcp header checksum for IPv6
+unsigned short tcp_ipv6_checksum(struct in6_addr *src, struct in6_addr *dst, struct tcphdr *tcp, int tcp_len){
     struct {
         struct in6_addr src;
         struct in6_addr dst;
@@ -195,7 +196,7 @@ int scan_tcp_ports_ipv4(int *ports, int port_count, const char *host_ip, const c
     snprintf(filter_exp, sizeof(filter_exp), "tcp and src host %s", host_ip);
     
     if (pcap_compile(handle, &fp, filter_exp, 0, PCAP_NETMASK_UNKNOWN) == -1 || pcap_setfilter(handle, &fp) == -1) {
-        fprintf(stderr, "pcap_compile failed\n");
+        fprintf(stderr, "ERROR: pcap_compile failed\n");
         close(sock);
         pcap_close(handle);
         return 1;
@@ -425,9 +426,9 @@ int scan_udp_ports_ipv4(int *ports, int port_count, const char *host_ip, int tim
     return 0;
 }
 
-
 int scan_tcp_ports_ipv6(int *ports, int port_count, const char *host_ip, const char *interface_ip, int timeout, const char *interface_name){
     //Create socket
+    printf("%s\n", interface_ip);
     int sock = socket(AF_INET6, SOCK_RAW, IPPROTO_TCP);
     if(sock < 0){
         fprintf(stderr, "ERROR: Problem with opening socket. \n");
@@ -530,7 +531,7 @@ int scan_tcp_ports_ipv6(int *ports, int port_count, const char *host_ip, const c
         for(int attempts = 0; attempts < 2; attempts ++){
             tcp_header.dest = htons(ports[i]);
             tcp_header.check = 0;
-            tcp_header.check = tcp6_checksum(&src_addr, &target.sin6_addr, &tcp_header, sizeof(struct tcphdr));
+            tcp_header.check = tcp_ipv6_checksum(&src_addr, &target.sin6_addr, &tcp_header, sizeof(struct tcphdr));
 
             if (sendto(sock, &tcp_header, sizeof(tcp_header), 0, (struct sockaddr *)&target, sizeof(target)) < 0) {
                 continue;
@@ -554,7 +555,6 @@ int scan_tcp_ports_ipv6(int *ports, int port_count, const char *host_ip, const c
                     
                     struct tcphdr *tcp_resp = (struct tcphdr *)(response + link_offset + sizeof(struct ip6_hdr));
 
-
                     int src_port = ntohs(tcp_resp->source);
                     int dst_port = ntohs(tcp_resp->dest);
 
@@ -571,20 +571,18 @@ int scan_tcp_ports_ipv6(int *ports, int port_count, const char *host_ip, const c
                         status = 2;
                         break;
                     }
-
                 }
 
+                usleep(wait_step * 1000);
+                elapsed += wait_step;
             }
 
             if(status != 0){
                 break;
             }
 
-            usleep(wait_step * 1000);
-            elapsed += wait_step;
-
         }
-        
+
     //Prints correct message based on status
     if (status == 1) {
         printf("%s %d tcp open\n", host_ip, ports[i]);
@@ -594,6 +592,9 @@ int scan_tcp_ports_ipv6(int *ports, int port_count, const char *host_ip, const c
         printf("%s %d tcp filtered\n", host_ip, ports[i]);
     }
     }
+
+    pcap_close(handle);
+    close(sock);
 
     return 0;
 }
