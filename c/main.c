@@ -11,7 +11,6 @@ int main(int argc, char **argv){
 
     //Checks, if arguments were passed correctly
     if(parse_args(argc, argv, &args) != 0){
-        fprintf(stderr, "Error: Argument parsing failed!\n");
         return 1;
     }
 
@@ -60,7 +59,6 @@ int main(int argc, char **argv){
                 scan_tcp_ports_ipv4(tcp_ports, tcp_count, ip, addrs.ipv4, args.timeout, args.interface);
             }
         }
-
 
         free(tcp_ports);
     }

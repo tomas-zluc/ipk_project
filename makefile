@@ -8,3 +8,11 @@ all:
 
 NixDevShellName:
 	@echo c
+
+test: all
+	@chmod +x tests/test.sh
+	@chmod +x tests/tests.sh
+	@./tests/test.sh
+
+clean:
+	rm -f $(TARGET)

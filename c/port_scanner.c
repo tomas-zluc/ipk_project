@@ -428,7 +428,6 @@ int scan_udp_ports_ipv4(int *ports, int port_count, const char *host_ip, int tim
 
 int scan_tcp_ports_ipv6(int *ports, int port_count, const char *host_ip, const char *interface_ip, int timeout, const char *interface_name){
     //Create socket
-    printf("%s\n", interface_ip);
     int sock = socket(AF_INET6, SOCK_RAW, IPPROTO_TCP);
     if(sock < 0){
         fprintf(stderr, "ERROR: Problem with opening socket. \n");
