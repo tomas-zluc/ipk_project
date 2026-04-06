@@ -40,7 +40,7 @@ int main(int argc, char **argv){
         return 1;
     }
 
-    //Parses tcp ports, then loops through every interface and calls aproperiate function (IPv4 or IPv6) to scan provided tcp ports 
+    //Parses tcp ports, then loops through every hostname and calls aproperiate function (IPv4 or IPv6) to scan provided tcp ports 
     if(args.tcp_ports){
         int *tcp_ports;
         int tcp_count;
@@ -63,7 +63,7 @@ int main(int argc, char **argv){
         free(tcp_ports);
     }
 
-    //Parses udp ports, then loops through every interface and calls aproperiate function (IPv4 or IPv6) to scan provided udp ports 
+    //Parses udp ports, then loops through every hostname and calls aproperiate function (IPv4 or IPv6) to scan provided udp ports 
     if(args.udp_ports){
         int *udp_ports;
         int udp_count;

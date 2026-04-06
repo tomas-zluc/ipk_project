@@ -1,10 +1,6 @@
 #!/bin/bash
 
-BIN_CMD="sudo $BIN -i lo"
-
-# ======================
-# ARGUMENT EDGE CASE TESTS
-# ======================
+BIN_CMD="$BIN -i lo"
 
 run_test "exception - timeout not a number" \
 "$BIN_CMD -t 80 localhost -w abc" \
@@ -23,7 +19,7 @@ run_test "exception - -t without value" \
 "Error"
 
 run_test "exception - missing interface" \
-"sudo $BIN -t 80 localhost" \
+"$BIN -t 80 localhost" \
 "Error"
 
 run_test "exception - missing hostname" \
@@ -54,12 +50,11 @@ run_test "exception - mixed invalid ports" \
 "$BIN_CMD -t 80,70000 localhost" \
 "Error"
 
-# Interface listing (special case)
 echo "======================================"
 echo "Test #$test_number: interface listing (-i without value)"
 echo "--------------------------------------"
 
-OUTPUT=$(sudo $BIN -i 2>&1)
+OUTPUT=$($BIN_CMD -i 2>&1)
 
 echo "$OUTPUT"
 echo ""
@@ -77,13 +72,8 @@ echo ""
 test_number=$((test_number+1))
 
 run_test "exception - unknown argument" \
-"sudo $BIN -x" \
+"$BIN_CMD -x" \
 "Error"
-
-
-# ======================
-# LOCALHOST TCP TESTS
-# ======================
 
 echo "Setting up TCP listener on port 8080..."
 nc -l 8080 >/dev/null 2>&1 &
@@ -102,11 +92,6 @@ run_test "TCP closed port (localhost 65000)" \
 "$BIN_CMD -t 65000 localhost" \
 "tcp closed"
 
-
-# ======================
-# LOCALHOST UDP TESTS
-# ======================
-
 echo "Setting up UDP listener on port 9090..."
 nc -u -l 9090 >/dev/null 2>&1 &
 PID=$!
@@ -120,15 +105,9 @@ kill $PID 2>/dev/null
 wait $PID 2>/dev/null
 sleep 1
 
-# NOTE: UDP closed is unreliable on localhost → relaxed check
 run_test "UDP scan execution (localhost 65001)" \
 "$BIN_CMD -u 65001 localhost" \
 "udp"
-
-
-# ======================
-# TCP RANGE TESTS
-# ======================
 
 echo "Setting up TCP listener on port 8082..."
 nc -l 8082 >/dev/null 2>&1 &
