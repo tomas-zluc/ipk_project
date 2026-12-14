@@ -6,7 +6,7 @@
 #define BASE_TIMEOUT 1000
 #define MAX_PORT 65535
 #define INITIAL_PORT_CAPACITY 32
-
+    
 int parse_args(int argc, char **argv, args_struct *args){
     memset(args, 0, sizeof(args_struct));
     args->timeout = BASE_TIMEOUT;
